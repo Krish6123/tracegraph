@@ -1,1 +1,1 @@
-"""Nexus — deterministic static analysis for Python repositories."""
+"""Tracegraph — deterministic static analysis for Python repositories."""

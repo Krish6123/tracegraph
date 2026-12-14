@@ -61,7 +61,7 @@ def main() -> None:
 
     print()
     print("================================")
-    print("             NEXUS")
+    print("           TRACEGRAPH")
     print("       Repository Analyzer")
     print("================================")
     print()

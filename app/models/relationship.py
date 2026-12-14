@@ -6,6 +6,9 @@ IMPORTS = "IMPORTS"
 CALLS = "CALLS"
 INSTANTIATES = "INSTANTIATES"
 
+# Structural containment (CONTAINS) models hierarchy, not runtime/import dependency.
+DEPENDENCY_RELATIONSHIP_TYPES = frozenset({IMPORTS, CALLS, INSTANTIATES})
+
 
 @dataclass(frozen=True)
 class Relationship:

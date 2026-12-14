@@ -3,16 +3,16 @@ from app.scanner.repository import find_python_files, find_python_packages
 from app.analysis.engine import analyze_repository
 from app.models.relationship import CONTAINS, IMPORTS, CALLS, INSTANTIATES
 
-def test_realistic_project_scanner():
-    repo_path = "examples/realistic_project"
+def test_realistic_project_scanner(realistic_project_dir):
+    repo_path = str(realistic_project_dir)
     files = find_python_files(repo_path)
     assert len(files) == 8
     
     packages = find_python_packages(repo_path)
     assert set(packages) == {"models", "services", "utils"}
 
-def test_realistic_project_analysis():
-    repo_path = "examples/realistic_project"
+def test_realistic_project_analysis(realistic_project_dir):
+    repo_path = str(realistic_project_dir)
     result = analyze_repository(repo_path)
     graph = result.graph
     
@@ -89,9 +89,9 @@ def test_realistic_project_analysis():
     # Our earlier analysis showed it might not be in `unresolved` if it's not a local function, 
     # but that's fine, the Ambiguity Rule says "omitted from CALLS" which we verified.
 
-def test_impact_analysis_across_packages():
+def test_impact_analysis_across_packages(realistic_project_dir):
     from app.analysis.impact import analyze_impact
-    repo_path = "examples/realistic_project"
+    repo_path = str(realistic_project_dir)
     result = analyze_repository(repo_path)
     graph = result.graph
     
@@ -106,8 +106,12 @@ def test_impact_analysis_across_packages():
     
     direct_deps = [n.name for n in report.direct_dependents]
     assert "PaymentService.process" in direct_deps
+    assert "auth_service.py" not in direct_deps
     
     indirect_deps = [n.name for n in report.indirect_dependents]
     assert "start" in indirect_deps
-    # main.py file should also be an indirect dependent because it contains start()
-    assert "main.py" in indirect_deps
+    # Structural parents (main.py, PaymentService, payment_service.py) must not
+    # propagate via CONTAINS into impact dependents.
+    assert "main.py" not in indirect_deps
+    assert "PaymentService" not in indirect_deps
+    assert "payment_service.py" not in indirect_deps

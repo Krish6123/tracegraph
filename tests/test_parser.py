@@ -5,8 +5,8 @@ from app.parser.entity_extractor import extract_entities
 from app.parser.core import parse_python_file
 
 
-def test_extract_function():
-    file_path = Path("examples/sample_project/payment.py")
+def test_extract_function(sample_project_dir):
+    file_path = sample_project_dir / "payment.py"
 
     tree = parse_python_file(file_path)
     entities = extract_entities(tree, file_path)
@@ -19,8 +19,8 @@ def test_extract_function():
     assert functions[0].file_path.endswith("payment.py")
 
 
-def test_extract_file_entity():
-    file_path = Path("examples/sample_project/payment.py")
+def test_extract_file_entity(sample_project_dir):
+    file_path = sample_project_dir / "payment.py"
     tree = parse_python_file(file_path)
     entities = extract_entities(tree, file_path)
 
@@ -31,8 +31,8 @@ def test_extract_file_entity():
     assert files[0].id == f"file:{file_path.as_posix()}"
 
 
-def test_entity_ids_are_stable_and_unique():
-    file_path = Path("examples/sample_project/orders.py")
+def test_entity_ids_are_stable_and_unique(sample_project_dir):
+    file_path = sample_project_dir / "orders.py"
     tree = parse_python_file(file_path)
 
     first = extract_entities(tree, file_path)

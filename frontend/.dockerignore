@@ -1,0 +1,9 @@
+node_modules/
+dist/
+tsconfig.tsbuildinfo
+.git/
+*.log
+e2e/
+tests/
+playwright-report/
+test-results/

@@ -1,7 +1,8 @@
 from collections import deque
+from collections.abc import Set as AbstractSet
 
 from app.models.entity import Entity
-from app.models.relationship import Relationship
+from app.models.relationship import DEPENDENCY_RELATIONSHIP_TYPES, Relationship
 
 
 class DependencyGraph:
@@ -61,13 +62,35 @@ class DependencyGraph:
     def has_node(self, node_id: str) -> bool:
         return node_id in self._nodes
 
-    def forward_neighbors(self, node_id: str) -> list[str]:
+    def forward_neighbors(
+        self,
+        node_id: str,
+        relationship_types: AbstractSet[str] | None = None,
+    ) -> list[str]:
         """Immediate outgoing node IDs (duplicates removed, order preserved)."""
-        return self._unique([target for target, _rel in self._forward.get(node_id, [])])
+        edges = self._forward.get(node_id, [])
+        return self._unique(
+            [
+                target
+                for target, rel in edges
+                if relationship_types is None or rel in relationship_types
+            ]
+        )
 
-    def reverse_neighbors(self, node_id: str) -> list[str]:
+    def reverse_neighbors(
+        self,
+        node_id: str,
+        relationship_types: AbstractSet[str] | None = None,
+    ) -> list[str]:
         """Immediate incoming node IDs (duplicates removed, order preserved)."""
-        return self._unique([source for source, _rel in self._reverse.get(node_id, [])])
+        edges = self._reverse.get(node_id, [])
+        return self._unique(
+            [
+                source
+                for source, rel in edges
+                if relationship_types is None or rel in relationship_types
+            ]
+        )
 
     def forward_graph(self) -> dict[str, list[str]]:
         return {node_id: self.forward_neighbors(node_id) for node_id in self._nodes}
@@ -81,19 +104,26 @@ class DependencyGraph:
         direction: str = "forward",
         algorithm: str = "dfs",
         include_start: bool = False,
+        relationship_types: AbstractSet[str] | None = None,
     ) -> list[str]:
         """
         Walk the graph with a visited set so cycles cannot loop forever.
 
         direction: "forward" (dependencies) or "reverse" (dependents)
         algorithm: "dfs" or "bfs"
+        relationship_types: optional edge-type filter; None traverses all edges
         """
         if start_id not in self._nodes:
             raise KeyError(f"Unknown node: {start_id}")
 
-        adjacency = (
-            self.forward_neighbors if direction == "forward" else self.reverse_neighbors
-        )
+        if direction == "forward":
+            adjacency = lambda node_id: self.forward_neighbors(
+                node_id, relationship_types=relationship_types
+            )
+        else:
+            adjacency = lambda node_id: self.reverse_neighbors(
+                node_id, relationship_types=relationship_types
+            )
 
         if algorithm == "bfs":
             order = self._bfs(start_id, adjacency)
@@ -106,20 +136,52 @@ class DependencyGraph:
             return order
         return [node_id for node_id in order if node_id != start_id]
 
-    def direct_dependencies(self, node_id: str) -> list[str]:
-        return self.forward_neighbors(node_id)
+    def direct_dependencies(
+        self,
+        node_id: str,
+        relationship_types: AbstractSet[str] | None = DEPENDENCY_RELATIONSHIP_TYPES,
+    ) -> list[str]:
+        return self.forward_neighbors(node_id, relationship_types=relationship_types)
 
-    def direct_dependents(self, node_id: str) -> list[str]:
-        return self.reverse_neighbors(node_id)
+    def direct_dependents(
+        self,
+        node_id: str,
+        relationship_types: AbstractSet[str] | None = DEPENDENCY_RELATIONSHIP_TYPES,
+    ) -> list[str]:
+        return self.reverse_neighbors(node_id, relationship_types=relationship_types)
 
-    def indirect_dependencies(self, node_id: str, algorithm: str = "bfs") -> list[str]:
-        reachable = self.traverse(node_id, direction="forward", algorithm=algorithm)
-        direct = set(self.direct_dependencies(node_id))
+    def indirect_dependencies(
+        self,
+        node_id: str,
+        algorithm: str = "bfs",
+        relationship_types: AbstractSet[str] | None = DEPENDENCY_RELATIONSHIP_TYPES,
+    ) -> list[str]:
+        reachable = self.traverse(
+            node_id,
+            direction="forward",
+            algorithm=algorithm,
+            relationship_types=relationship_types,
+        )
+        direct = set(
+            self.direct_dependencies(node_id, relationship_types=relationship_types)
+        )
         return [node_id_ for node_id_ in reachable if node_id_ not in direct]
 
-    def indirect_dependents(self, node_id: str, algorithm: str = "bfs") -> list[str]:
-        reachable = self.traverse(node_id, direction="reverse", algorithm=algorithm)
-        direct = set(self.direct_dependents(node_id))
+    def indirect_dependents(
+        self,
+        node_id: str,
+        algorithm: str = "bfs",
+        relationship_types: AbstractSet[str] | None = DEPENDENCY_RELATIONSHIP_TYPES,
+    ) -> list[str]:
+        reachable = self.traverse(
+            node_id,
+            direction="reverse",
+            algorithm=algorithm,
+            relationship_types=relationship_types,
+        )
+        direct = set(
+            self.direct_dependents(node_id, relationship_types=relationship_types)
+        )
         return [node_id_ for node_id_ in reachable if node_id_ not in direct]
 
     def _dfs(self, start_id: str, adjacency) -> list[str]:

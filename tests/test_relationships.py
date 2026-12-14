@@ -18,23 +18,23 @@ def _rel_types(result, source_name, target_name):
     return types
 
 
-def test_contains_file_to_function():
-    result = analyze_repository("examples/sample_project")
+def test_contains_file_to_function(sample_project_dir):
+    result = analyze_repository(str(sample_project_dir))
     assert CONTAINS in _rel_types(result, "payment.py", "process_payment")
     assert CONTAINS in _rel_types(result, "orders.py", "create_order")
     assert CONTAINS in _rel_types(result, "database.py", "save_transaction")
     assert CONTAINS in _rel_types(result, "main.py", "main")
 
 
-def test_imports_from_module_import():
-    result = analyze_repository("examples/sample_project")
+def test_imports_from_module_import(sample_project_dir):
+    result = analyze_repository(str(sample_project_dir))
     assert IMPORTS in _rel_types(result, "orders.py", "payment.py")
     assert IMPORTS in _rel_types(result, "main.py", "orders.py")
     assert IMPORTS in _rel_types(result, "payment.py", "database.py")
 
 
-def test_calls_from_imported_name():
-    result = analyze_repository("examples/sample_project")
+def test_calls_from_imported_name(sample_project_dir):
+    result = analyze_repository(str(sample_project_dir))
     assert CALLS in _rel_types(result, "create_order", "process_payment")
     assert CALLS in _rel_types(result, "process_payment", "save_transaction")
     assert CALLS in _rel_types(result, "main", "create_order")
@@ -78,8 +78,8 @@ def test_unresolved_third_party_import_is_skipped(tmp_path):
     assert call_rels == []
 
 
-def test_extract_relationships_single_file_local_call():
-    file_path = Path("examples/sample_project/database.py")
+def test_extract_relationships_single_file_local_call(sample_project_dir):
+    file_path = sample_project_dir / "database.py"
     tree = parse_python_file(file_path)
     entities = extract_entities(tree, file_path)
     relationships = extract_relationships(tree, entities, file_path=file_path)

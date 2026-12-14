@@ -7,3 +7,11 @@ __pycache__/
 frontend/node_modules/
 frontend/dist/
 frontend/tsconfig.tsbuildinfo
+.env
+repositories/*
+!repositories/.gitkeep
+frontend/playwright-report/
+frontend/test-results/
+blob-report/
+docs/design-reference/
+NEXUS_NOTES.md

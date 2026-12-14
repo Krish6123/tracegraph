@@ -1,0 +1,59 @@
+:root {
+  /* Surfaces */
+  --bg: #111315;
+  --on-bg: #E6EAEF;
+  --surface: #111315;
+  --surface-lowest: #0C0E10;
+  --surface-low: #181B1F;
+  --surface-container: #1F2329;
+  --surface-high: #272C33;
+  --surface-highest: #30363F;
+
+  /* Text & Outlines */
+  --on-surface: #E6EAEF;
+  --on-surface-variant: #9AA4B2;
+  --outline: #525B68;
+  --outline-variant: #2C323B;
+
+  /* Semantic Accents */
+  --primary: #5ED0D8;
+  --on-primary: #04272A;
+  --primary-container: #134E53;
+  --on-primary-container: #CCFBF1;
+
+  --secondary: #A5B4FC;
+  --on-secondary: #1E1B4B;
+  --secondary-container: #282D42;
+  --on-secondary-container: #C7D2FE;
+
+  --warning: #FBBF24;
+  --on-warning: #332100;
+  --warning-container: #3A2B12;
+  --on-warning-container: #FDE68A;
+
+  --error: #F87171;
+  --on-error: #450A0A;
+  --error-container: #3B181A;
+  --on-error-container: #FECACA;
+
+  --success: #34D399;
+
+  /* Typography */
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Layout */
+  --sidebar-expanded: 224px;
+  --sidebar-collapsed: 56px;
+  --topbar-height: 44px;
+
+  /* Radii */
+  --radius-sm: 2px;
+  --radius-default: 4px;
+  --radius-md: 6px;
+  --radius-full: 9999px;
+
+  /* Motion */
+  --dur-state: 90ms;
+  --dur-enter: 150ms;
+}

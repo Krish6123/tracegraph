@@ -42,13 +42,14 @@ def test_openapi_uses_public_branding():
     assert response.json()["info"]["title"] == "Tracegraph API"
     assert "Tracegraph" in response.json()["info"]["description"]
 
-def test_analyze_sample_project():
-    response = client.post("/analyze", json={"repository_path": "examples/sample_project"})
+def test_analyze_sample_project(sample_project_dir):
+    response = client.post("/analyze", json={"repository_path": str(sample_project_dir)})
     assert response.status_code == 200
     data = response.json()
     assert "analysis_id" in data
     assert data["total_entities"] == 8
     assert data["total_relationships"] == 10
+    assert data["commit_hash"] is None
     
     analysis_id = data["analysis_id"]
     
@@ -56,6 +57,7 @@ def test_analyze_sample_project():
     summary_response = client.get(f"/analysis/{analysis_id}")
     assert summary_response.status_code == 200
     assert summary_response.json()["total_entities"] == 8
+    assert summary_response.json()["commit_hash"] is None
     
     # Test GET entities
     entities_response = client.get(f"/analysis/{analysis_id}/entities")
@@ -85,17 +87,17 @@ def test_invalid_repository_path():
     response = client.post("/analyze", json={"repository_path": "invalid_path/that_does_not_exist"})
     assert response.status_code == 400
 
-def test_non_directory_path():
-    response = client.post("/analyze", json={"repository_path": "examples/sample_project/main.py"})
+def test_non_directory_path(sample_project_dir):
+    response = client.post("/analyze", json={"repository_path": str(sample_project_dir / "main.py")})
     assert response.status_code == 400
 
-def test_unknown_entity_id():
-    response = client.post("/analyze", json={"repository_path": "examples/sample_project"})
+def test_unknown_entity_id(sample_project_dir):
+    response = client.post("/analyze", json={"repository_path": str(sample_project_dir)})
     analysis_id = response.json()["analysis_id"]
     
     impact_response = client.get(f"/analysis/{analysis_id}/impact?entity_id=invalid-entity-id")
     assert impact_response.status_code == 404
 
 def test_invalid_request_body():
-    response = client.post("/analyze", json={"wrong_key": "examples/sample_project"})
+    response = client.post("/analyze", json={"wrong_key": "some/repository/path"})
     assert response.status_code == 422

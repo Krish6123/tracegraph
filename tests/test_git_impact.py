@@ -1,7 +1,7 @@
 import pytest
 from app.graph.dependency_graph import DependencyGraph
-from app.models.entity import Entity, make_entity_id, FILE, FUNCTION
-from app.models.relationship import Relationship
+from app.models.entity import Entity, make_entity_id, CLASS, FILE, FUNCTION
+from app.models.relationship import CALLS, CONTAINS, IMPORTS, INSTANTIATES, Relationship
 from app.git.models import FileChange, ChangeType
 from app.analysis.git_impact import analyze_git_impact
 
@@ -70,3 +70,41 @@ def test_rename_impact():
     
     affected = {e.id for e in report.potentially_affected_dependents}
     assert dep_id in affected
+
+
+def test_git_impact_excludes_contains_parents_for_isolated_and_connected_files():
+    graph = DependencyGraph()
+
+    # Isolated modified file: has CONTAINS edges, but no external dependents
+    iso_file = Entity(make_entity_id(FILE, "isolated.py"), "isolated.py", FILE, "isolated.py", 1)
+    iso_cls = Entity(make_entity_id(CLASS, "isolated.py", "Box", 2), "Box", CLASS, "isolated.py", 2, parent_id=iso_file.id)
+    iso_fn = Entity(make_entity_id(FUNCTION, "isolated.py", "Box.open", 3), "Box.open", FUNCTION, "isolated.py", 3, parent_id=iso_cls.id)
+
+    for node in (iso_file, iso_cls, iso_fn):
+        graph.add_node(node)
+    graph.add_edge(Relationship(iso_file.id, iso_cls.id, CONTAINS))
+    graph.add_edge(Relationship(iso_cls.id, iso_fn.id, CONTAINS))
+
+    iso_report = analyze_git_impact(graph, [FileChange(ChangeType.MODIFIED, "isolated.py")])
+    assert {e.id for e in iso_report.mapped_entities} == {iso_file.id, iso_cls.id, iso_fn.id}
+    assert iso_report.potentially_affected_dependents == []
+
+    # Connected caller/instantiator/importer across files
+    caller_file = Entity(make_entity_id(FILE, "caller.py"), "caller.py", FILE, "caller.py", 1)
+    caller_fn = Entity(make_entity_id(FUNCTION, "caller.py", "use_box", 2), "use_box", FUNCTION, "caller.py", 2, parent_id=caller_file.id)
+    outer_file = Entity(make_entity_id(FILE, "outer.py"), "outer.py", FILE, "outer.py", 1)
+    outer_fn = Entity(make_entity_id(FUNCTION, "outer.py", "run", 2), "run", FUNCTION, "outer.py", 2, parent_id=outer_file.id)
+
+    for node in (caller_file, caller_fn, outer_file, outer_fn):
+        graph.add_node(node)
+    graph.add_edge(Relationship(caller_file.id, caller_fn.id, CONTAINS))
+    graph.add_edge(Relationship(outer_file.id, outer_fn.id, CONTAINS))
+    graph.add_edge(Relationship(caller_file.id, iso_file.id, IMPORTS))
+    graph.add_edge(Relationship(caller_fn.id, iso_cls.id, INSTANTIATES))
+    graph.add_edge(Relationship(caller_fn.id, iso_fn.id, CALLS))
+    graph.add_edge(Relationship(outer_fn.id, caller_fn.id, CALLS))
+
+    connected_report = analyze_git_impact(graph, [FileChange(ChangeType.MODIFIED, "isolated.py")])
+    affected_ids = {e.id for e in connected_report.potentially_affected_dependents}
+    assert affected_ids == {caller_file.id, caller_fn.id, outer_fn.id}
+    assert outer_file.id not in affected_ids

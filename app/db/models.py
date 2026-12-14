@@ -12,7 +12,7 @@ class AnalysisRecord(Base):
     parse_errors = Column(JSON, nullable=True)
     packages = Column(JSON, nullable=True)
     commit_hash = Column(String, nullable=True)
-    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.datetime.now(datetime.timezone.utc))
 
 class EntityRecord(Base):
     __tablename__ = "entities"

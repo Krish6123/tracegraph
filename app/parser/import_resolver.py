@@ -1,9 +1,10 @@
 import ast
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from app.models.entity import CLASS, FILE, FUNCTION, Entity, make_entity_id
 from app.models.relationship import IMPORTS, Relationship
-from app.parser.utils import module_name_from_relative_path
+from app.parser.utils import module_name_from_relative_path, uses_src_layout
 
 def _entity_lookup(entities: list[Entity]) -> dict[str, Entity]:
     return {entity.id: entity for entity in entities}
@@ -102,16 +103,79 @@ def _function_entity_for_def(
     return _function_by_location(entities, file_path, name, node.lineno)
 
 
+def _uses_src_layout(entities: list[Entity]) -> bool:
+    file_paths = [
+        entity.file_path for entity in entities if entity.entity_type == FILE
+    ]
+    return uses_src_layout(file_paths)
+
+
 def build_module_index(entities: list[Entity]) -> dict[str, Entity]:
-    """Map dotted module names to FILE entities in the analyzed repository."""
+    """
+    Map dotted module names to FILE entities in the analyzed repository.
+
+    Strips a leading `src/` source root when `src/__init__.py` is absent.
+    Ambiguous module names (where multiple distinct files map to the same
+    dotted name) are omitted so resolution never guesses between candidates.
+    """
+    strip_src = _uses_src_layout(entities)
     index: dict[str, Entity] = {}
+    ambiguous: set[str] = set()
+
     for entity in entities:
         if entity.entity_type != FILE:
             continue
-        module_name = module_name_from_relative_path(entity.file_path)
-        if module_name:
-            index[module_name] = entity
+        module_name = module_name_from_relative_path(
+            entity.file_path, strip_src_root=strip_src
+        )
+        if not module_name:
+            continue
+        if module_name in ambiguous:
+            continue
+        existing = index.get(module_name)
+        if existing is not None and existing.id != entity.id:
+            del index[module_name]
+            ambiguous.add(module_name)
+            continue
+        index[module_name] = entity
+
     return index
+
+
+def _resolve_import_from_module(
+    file_path: str,
+    node: ast.ImportFrom,
+    strip_src_root: bool,
+) -> str | None:
+    """
+    Resolve the target dotted module name for an AST ImportFrom node.
+
+    For absolute imports (level == 0), returns node.module.
+    For relative imports (level > 0), resolves against the importing file's
+    package context (handling regular modules and __init__.py files),
+    returning None if the relative level exceeds package depth.
+    """
+    level = node.level or 0
+    if level == 0:
+        return node.module
+
+    module_name = module_name_from_relative_path(
+        file_path, strip_src_root=strip_src_root
+    )
+    if not module_name:
+        return None
+
+    is_package_init = Path(file_path).name == "__init__.py"
+    parts = module_name.split(".")
+    package_parts = parts if is_package_init else parts[:-1]
+
+    if len(package_parts) < level:
+        return None
+
+    base_parts = package_parts[: len(package_parts) - (level - 1)]
+    if node.module:
+        return ".".join([*base_parts, node.module])
+    return ".".join(base_parts)
 
 
 @dataclass
@@ -128,17 +192,19 @@ def collect_import_bindings(
     module_index: dict[str, Entity],
 ) -> ImportResolution:
     """
-    Resolve simple local imports, including nested packages and aliases.
+    Resolve local absolute and relative imports, including nested packages,
+    src/ layouts, and aliases.
 
     Bindings map a local name to ("module", file_entity) or
-    ("function"|"class", entity). Relative imports and unresolved third-party
-    / stdlib modules are skipped — no relationship is created without a
-    local file/entity target.
+    ("function"|"class", entity). Unresolved third-party/stdlib modules and
+    ambiguous or out-of-bounds relative imports are skipped — no relationship
+    is created without an unambiguous local file/entity target.
     """
     relationships: list[Relationship] = []
     bindings: dict[str, tuple[str, Entity]] = {}
     imported_modules: set[str] = set()
     seen_edges: set[tuple[str, str, str]] = set()
+    strip_src = _uses_src_layout(entities)
 
     source_file = _file_entity(entities, file_path)
     if source_file is None:
@@ -173,12 +239,13 @@ def collect_import_bindings(
                 # to the leaf module (Python binds the top package).
 
         elif isinstance(node, ast.ImportFrom):
-            if node.level and node.level > 0:
-                continue
-            if not node.module:
+            target_module = _resolve_import_from_module(
+                file_path, node, strip_src_root=strip_src
+            )
+            if not target_module:
                 continue
 
-            package_file = module_index.get(node.module)
+            package_file = module_index.get(target_module)
             target_functions = (
                 _functions_in_file(entities, package_file.file_path)
                 if package_file is not None
@@ -198,7 +265,7 @@ def collect_import_bindings(
                         continue
                     if not module_imported:
                         add_imports_edge(package_file)
-                        imported_modules.add(node.module)
+                        imported_modules.add(target_module)
                         module_imported = True
                     for name, func in target_functions.items():
                         bindings[name] = ("function", func)
@@ -207,7 +274,7 @@ def collect_import_bindings(
                     continue
 
                 local_name = alias.asname or alias.name
-                submodule_name = f"{node.module}.{alias.name}"
+                submodule_name = f"{target_module}.{alias.name}"
                 submodule_file = module_index.get(submodule_name)
 
                 if submodule_file is not None:
@@ -221,7 +288,7 @@ def collect_import_bindings(
 
                 if not module_imported:
                     add_imports_edge(package_file)
-                    imported_modules.add(node.module)
+                    imported_modules.add(target_module)
                     module_imported = True
 
                 if alias.name in target_functions:

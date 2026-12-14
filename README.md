@@ -1,249 +1,282 @@
-# Tracegraph — Codebase Intelligence & Change Impact Analysis
+# Tracegraph
 
-> A deterministic static-analysis engine and developer dashboard that maps Python repositories into entity-relationship graphs to trace dependencies and evaluate change blast radius.
+**Deterministic static code-impact and dependency exploration for Python repositories.**
 
----
-
-### The Problem
-
-> *When code changes, which other parts of the repository might be affected?*
-
-Refactoring a shared function, altering a method signature, or renaming a class often triggers subtle downstream regressions. Developers typically rely on mental models, grep searches, or trial-and-error test runs to guess what might break.
-
-**Tracegraph** provides an automated, deterministic answer. It parses Python source code into abstract syntax trees without executing it, extracts code entities and their connections, constructs an in-memory dependency graph, and walks forward and reverse paths to reveal the potential blast radius of any modification—from a single function to an entire Git working tree diff.
+Tracegraph parses Python source trees using the standard-library Abstract Syntax Tree (`ast`) — without executing target code — builds a bidirectional entity-relationship graph (`FILE`, `CLASS`, `FUNCTION`), traces transitive dependency blast radius, and maps Git file changes back to potentially affected callers and importers.
 
 ---
 
-## Architecture
+## Problem Statement
 
-Tracegraph separates deterministic AST parsing, graph pathfinding, relational persistence, and visual exploration into clean, decoupled layers:
+*Before modifying a shared function, class, or module, what else in the codebase might be affected?*
+
+In nontrivial Python repositories, simple text search misses multi-hop call chains and conflates enclosing files or classes with true runtime dependents, while running untrusted target code or installing project dependencies just to inspect imports is slow and risky.
+
+Tracegraph solves this with a repeatable static pipeline:
+1. **Parse without executing** — inspect `.py` source files purely via Python's `ast` module.
+2. **Separate containment from dependency propagation** — retain `CONTAINS` edges for structural inspection while traversing only `IMPORTS`, `CALLS`, and `INSTANTIATES` during impact analysis.
+3. **Connect static structure to Git baselines** — record clean repository-root commits and map subsequent working-tree or ref diffs back to potentially affected downstream entities.
+
+---
+
+## Key Features
+
+- **Five-Screen Workspace (`Repository`, `Overview`, `Dependency Graph`, `Impact Analysis`, `Git Changes`)**: Built in React 18, TypeScript, and Vite with persisted session restoration.
+- **Interactive Cytoscape Dependency Graph**: Lazy-loaded Cytoscape.js workspace supporting **ELK Layered** (Left-Right / Top-Down) and **fCoSE** force layouts, 1-hop / 2-hop neighbourhood switching, full-repository entity browsing/filtering (`FILE`, `CLASS`, `FUNCTION`), progressive expansion, ownership-aware branch collapse, node pinning, directed Path-to-Target highlighting, relationship filters, minimap, and Full Canvas mode.
+- **Cycle-Safe Transitive Impact Analysis**: Distinguishes direct (1-hop) and indirect (2+ hop) dependencies and dependents across `IMPORTS`, `CALLS`, and `INSTANTIATES`, excluding structural parents (`CONTAINS`).
+- **Relative Imports & `src/`-Layout Resolution**: Resolves single-dot and multi-dot relative imports (`from .database import connect`, `from ..utils import validate`, `from . import mod`, `__init__.py` re-exports) and automatically detects conventional `src/` package roots without mistaking `src` for a Python package.
+- **Git Baseline & Ref-Diff Impact**: Captures the repository root `HEAD` baseline when no uncommitted `.py` changes exist, rejects dirty Python working trees while allowing untracked/modified non-Python files (such as docs or notes), and maps modified, deleted, renamed (`old_path`), and added Python files across working-tree changes or explicit Git references.
+- **Hardened Execution & Boundaries**: Supports `TRACEGRAPH_ALLOWED_ROOT` path & symlink-escape enforcement, validates Git refs against option/flag injection (`--end-of-options`), enforces 30-second Git timeouts, serves generic HTTP 500 errors, and runs Docker containers as non-root `tracegraph` bound to `127.0.0.1`.
+
+---
+
+## Screenshots
+
+Captured at `1440×900` against `psf/requests` (`overview.png`, `dependency-graph.png`, `impact-analysis.png`) and a disposable Python Git fixture (`git-changes.png`):
+
+### Repository Overview (`psf/requests`)
+Entity/relationship totals, detected Python packages, baseline commit badge (`76dfda3`), and parse diagnostics.
+
+![Tracegraph Overview](docs/screenshots/overview.png)
+
+### Dependency Graph (`HTTPAdapter.send` — ELK Layered Left-Right)
+Interactive Cytoscape canvas with 1-hop neighbourhood, relationship legend/filters, minimap, and entity inspector.
+
+![Tracegraph Dependency Graph](docs/screenshots/dependency-graph.png)
+
+### Impact Analysis (`Session.send`)
+Direct (`1 hop`) vs indirect (`2+ hops`) downstream dependents with reconstructed cycle-safe dependency paths (excluding `CONTAINS`).
+
+![Tracegraph Impact Analysis](docs/screenshots/impact-analysis.png)
+
+### Git Changes (`billing-service` fixture)
+Maps modified Python files (`billing/models.py`) to baseline entities and downstream dependents while cleanly separating unmapped files (`README.md`).
+
+![Tracegraph Git Changes](docs/screenshots/git-changes.png)
+
+---
+
+## Architecture Overview
+
+Tracegraph cleanly separates ingestion, static analysis, graph traversal, persistence, and visualization. For detailed module breakdowns, schemas, and design trade-offs, see [docs/architecture.md](docs/architecture.md).
 
 ```mermaid
-flowchart TD
-    subgraph Ingestion["1. Repository Ingestion"]
-        Repo[("Python Source Files\n*.py")] --> Scanner["Scanner & Package Discovery\napp.scanner"]
-        Scanner --> Parser["AST Parser & Symbol Extractor\napp.parser"]
-    end
-
-    subgraph Extraction["2. Graph Construction"]
-        Parser --> Entities["Entities\nFILE · CLASS · FUNCTION"]
-        Parser --> Relations["Relationships\nCONTAINS · IMPORTS · CALLS · INSTANTIATES"]
-        Entities --> Graph["In-Memory DependencyGraph\nForward & Reverse Adjacency Lists"]
-        Relations --> Graph
-    end
-
-    subgraph Persistence["3. Database Layer"]
-        Entities -.-> DB[("Database\nSQLite (nexus.db) / PostgreSQL")]
-        Relations -.-> DB
-        Migrations["Safe Schema Migrations\napp.db.migrations"] --> DB
-    end
-
-    subgraph Analysis["4. Intelligence & Diff Engines"]
-        Graph --> ImpactEngine["Impact Engine\nTransitive DFS/BFS Traversal"]
-        GitCLI["Local Git CLI\nprovider.py"] --> GitEngine["Git-Aware Impact Engine\napp.analysis.git_impact"]
-        Graph --> GitEngine
-        DB -. Hydrate .-> Graph
-    end
-
-    subgraph Interfaces["5. Delivery"]
-        ImpactEngine --> FastAPI["FastAPI REST API\napp.api"]
-        GitEngine --> FastAPI
-        FastAPI --> Dashboard["React + TypeScript Dashboard\nfrontend/ (Vite)"]
-        ImpactEngine --> CLI["CLI Tool\napp.cli"]
-    end
+flowchart LR
+    Repo["Python Repository\n(.py files + optional .git)"] --> Scanner["Repository Scanner\napp/scanner/repository.py"]
+    Scanner --> Parser["AST Parser & Import Resolver\napp/parser/"]
+    Parser --> Graph["DependencyGraph\napp/graph/dependency_graph.py"]
+    Parser --> DB[("SQLAlchemy Storage\nSQLite / PostgreSQL")]
+    DB -. Hydrate .-> Graph
+    Graph --> Impact["Impact Engine\napp/analysis/impact.py"]
+    Git["GitProvider CLI\napp/git/provider.py"] --> GitImpact["Git Impact Engine\napp/analysis/git_impact.py"]
+    Graph --> GitImpact
+    Impact --> API["FastAPI REST API\napp/api/router.py"]
+    GitImpact --> API
+    API --> UI["React + Cytoscape UI\nfrontend/"]
+    Impact --> CLI["Terminal CLI\napp/cli.py"]
 ```
 
 ---
 
-## Core Capabilities
+## Technology Stack
 
-### 1. Deterministic AST Static Analysis
-Tracegraph inspects source files using Python's built-in `ast` module. It never executes or imports target code, avoiding arbitrary code execution vulnerabilities and runtime dependency issues.
-- **Package & Module Discovery:** Identifies nested packages via directory traversal and `__init__.py` markers.
-- **Deterministic Entity Identifiers:** Every entity receives a deterministic string ID derived from its repository-relative POSIX path and AST line number (note that moving code within a file updates the line number in that ID):
-  - File: `file:services/payment.py`
-  - Class: `class:services/payment.py:PaymentGateway:14`
-  - Function / Method: `function:services/payment.py:process_payment:42`
-
-### 2. Relationship Extraction
-The AST visitor resolves four core structural relationships:
-- `CONTAINS` — A file or class defines a child class or function/method.
-- `IMPORTS` — A module imports another module or symbol located within the repository.
-- `CALLS` — A function calls another statically resolvable function or method (including `self.method()`, module-qualified calls, and class methods).
-- `INSTANTIATES` — A function instantiates a known class constructor.
-
-When symbol resolution is ambiguous or dynamic, Tracegraph intentionally omits the edge rather than guessing.
-
-### 3. Bidirectional Dependency Graph & Impact Engine
-Entities and relationships populate an adjacency-list `DependencyGraph` maintaining both forward and reverse indices.
-- **Forward Traversal:** Discovers what an entity uses (direct and transitive dependencies).
-- **Reverse Traversal:** Discovers what uses an entity (direct callers, enclosing containers, and indirect dependents).
-- **Cycle Safety:** Traversal algorithms (DFS and BFS) track visited sets prior to walking neighbors, terminating cleanly on circular imports or recursive calls.
-- **Blast Radius Classification:** Categorizes affected entities into direct dependencies, indirect dependencies, direct dependents, and indirect dependents.
-
-### 4. Git-Aware Impact Analysis
-Connects the dependency graph to your version control workflow:
-- **Baseline Capture:** When the analyzed repository is under Git version control with existing commits, Tracegraph automatically records the current commit (`HEAD`) as the analysis baseline `commit_hash`. (If an unversioned folder or repo without commits is analyzed, the baseline hash is stored as `null`.)
-- **Accurate Diff Mapping:** Compares uncommitted working tree changes (or an explicit Git ref) against the baseline using local Git CLI plumbing (`git diff --name-status`):
-  - **Modified** and **deleted** files map all entities defined in those baseline file paths.
-  - **Renamed** files map baseline entities using their previous path (`old_path`).
-  - **Added** files are listed in detected changes, but map to zero baseline entities since they did not exist in the baseline analysis.
-- **Downstream Impact:** Traverses reverse dependencies from all mapped baseline entities to determine which existing parts of the codebase are potentially affected by the changes.
-
-### 5. Interactive Web Dashboard
-A modern React + TypeScript single-page application built on Vite:
-- **Repository:** Run on-demand scans on local directories.
-- **Overview:** High-level metrics, package structures, entity counts, baseline commit info, and parse issue diagnostics.
-- **Dependency Graph:** Interactive SVG visualization of direct neighbors for any chosen entity.
-- **Impact Analysis:** Detailed inspection of upstream and downstream dependents with entity filtering.
-- **Git Changes:** Real-time diffing against the saved baseline commit (or user-provided refs), presenting a changed-files list alongside mapped baseline entities and potentially affected dependents.
+| Layer | Technologies |
+|---|---|
+| **Backend API & Analysis** | Python 3.11+, standard-library `ast`, FastAPI, Pydantic v2, Uvicorn |
+| **Persistence** | SQLAlchemy 2.0, SQLite (`sqlite:///./nexus.db` default), PostgreSQL (`psycopg` v3), incremental schema migrations |
+| **Version Control Integration** | System `git` CLI invoked via `subprocess.run(..., shell=False)` with NUL-delimited (`-z`) output |
+| **Frontend Workspace** | React 18, TypeScript 5, Vite 6, CSS design tokens, lazy-loaded Cytoscape.js, `cytoscape-elk` / `elkjs`, `cytoscape-fcose` |
+| **Testing & CI** | `pytest`, Node built-in test runner (`node --test` + `esbuild`), Playwright (Chromium E2E), GitHub Actions |
+| **Deployment** | Multi-stage Docker builds (`python:3.11-slim` backend + `node:20-alpine` / `nginx:1.27-alpine` frontend) via Docker Compose |
 
 ---
 
-## Quickstart (Windows PowerShell)
+## How It Works
 
-### Prerequisites
-- **Python 3.10+** (with `pip` and `venv`)
-- **Node.js 18+** (with `npm`)
-- **Git** installed and available on `PATH`
+1. **Repository Scanning (`app/scanner/repository.py`)**:
+   - Validates paths with `Path.resolve()`, rejects paths or symlink targets escaping `TRACEGRAPH_ALLOWED_ROOT` (when configured), recursively finds sorted `.py` files, skips symlinks escaping the repository root, and detects conventional `src/` layout roots (when `src/__init__.py` is absent).
+2. **Python AST Parsing (`app/parser/`)**:
+   - Parses each file with `ast.parse()` without importing or executing repository code. Per-file `SyntaxError`, `UnicodeDecodeError`, and `OSError` issues are logged and captured in `parse_errors` so remaining files still analyze cleanly.
+3. **Entity Extraction**:
+   - Extracts deterministic entities (`FILE`, `CLASS`, `FUNCTION` including methods) keyed by repository-relative POSIX path, entity name, and starting line number (for example `function:services/payment.py:process_payment:42`).
+4. **Dependency Graph Construction (`app/graph/dependency_graph.py`)**:
+   - Populates forward and reverse adjacency lists across four relationship types: `CONTAINS`, `IMPORTS`, `CALLS`, and `INSTANTIATES`. Ambiguous dynamic calls or external third-party imports are intentionally omitted rather than guessed.
+5. **Impact Analysis (`app/analysis/impact.py`)**:
+   - Walks forward dependencies (`direct_dependencies`, `indirect_dependencies`) and reverse dependents (`direct_dependents`, `indirect_dependents`) with cycle-safe BFS/DFS using only `DEPENDENCY_RELATIONSHIP_TYPES` (`IMPORTS`, `CALLS`, `INSTANTIATES`), leaving structural `CONTAINS` relationships out of blast-radius propagation.
+6. **Git-Aware Change Analysis (`app/git/provider.py`, `app/analysis/git_impact.py`)**:
+   - Uses `git rev-parse --show-prefix` to distinguish actual repository roots from nested subdirectories, inspects Python working-tree changes via `git status --porcelain=v1 -z --untracked-files=all`, validates arbitrary refs with `GitProvider.validate_ref` + `--end-of-options`, parses `git diff --name-status -z`, and maps `MODIFIED`, `DELETED`, and `RENAMED` (`old_path`) files at file granularity to baseline entities and downstream dependents.
 
-### 1. Backend Setup
+---
 
-From the repository root in PowerShell:
+## Installation
 
+Clone the repository and choose either **Docker Compose** (recommended for isolated one-command startup) or **Local Development**:
+
+```bash
+git clone https://github.com/Krish6123/tracegraph.git
+cd tracegraph
+```
+
+Prerequisites depend on your chosen workflow:
+- **Docker Compose**: Docker and Docker Compose v2.
+- **Local Development**: Python 3.11+ (3.10+ compatible locally), Node.js 20+ (`npm`), and `git` available on `PATH`.
+
+---
+
+## Docker Setup
+
+Run the FastAPI backend and Nginx-served React frontend together with one command:
+
+```bash
+docker compose up --build
+# Or detached:
+docker compose up -d --build
+```
+
+Once running:
+- **Frontend UI (Nginx + `/api` reverse proxy):** `http://localhost:3000` (bound to `127.0.0.1:3000`)
+- **Backend API (Direct):** `http://localhost:8000` (bound to `127.0.0.1:8000`; `/health`, `/docs`)
+
+### Analyzing Repositories in Docker
+
+Docker Compose mounts only `./repositories` into the backend container at `/workspace` (read-only) with `TRACEGRAPH_ALLOWED_ROOT=/workspace` and runs the backend process as non-root user `tracegraph` (`uid=999`):
+
+1. Place or clone a Python project into `./repositories/`:
+   ```bash
+   git clone https://github.com/psf/requests.git repositories/requests
+   ```
+2. Analyze the **container path** in the UI or via API:
+   ```text
+   /workspace/requests
+   ```
+
+### Persistence, Configuration & Troubleshooting
+
+- **Database Persistence**: Named volume `tracegraph_data` mounts at `/app/data` (`DATABASE_URL=sqlite:////app/data/nexus.db`), preserving saved analyses across `docker compose down` and rebuilds. Run `docker compose down -v` only if you want to remove persisted data.
+- **Environment Overrides**: Copy [.env.example](.env.example) to `.env` to customize `FRONTEND_PORT`, `BACKEND_PORT`, `DATABASE_URL`, or `TRACEGRAPH_ALLOWED_ROOT`.
+- **Upgrading Existing SQLite Volumes**: If upgrading from an older root-owned `tracegraph_data` volume, ensure `/app/data` is owned by `tracegraph` without deleting existing data:
+  ```bash
+  docker compose run --rm --no-deps -u root --entrypoint chown backend -R tracegraph:tracegraph /app/data
+  ```
+- **Git Ownership on Mounted Directories**: [Dockerfile](Dockerfile) configures `safe.directory` strictly for `'/workspace/*'` and `core.autocrlf true` inside the backend container image while keeping ownership protection active outside `/workspace`.
+
+---
+
+## Local Development Setup
+
+### Backend (FastAPI + SQLite/PostgreSQL)
+
+**Windows (PowerShell):**
 ```powershell
-# Create and activate a virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-# Install backend dependencies
 pip install -r requirements.txt
-
-# Start the FastAPI server with reload
 python -m uvicorn app.main:app --reload
 ```
 
-The API will start at `http://localhost:8000`. Interactive OpenAPI documentation is available at `http://localhost:8000/docs`.
+**Linux / macOS:**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload
+```
 
-### 2. Frontend Setup
+Optional environment variables:
+- `TRACEGRAPH_ALLOWED_ROOT`: Restrict `POST /analyze` and Git Impact paths to a chosen workspace directory (recommended if exposing locally beyond tests). Unset by default for local developer convenience.
+  ```powershell
+  $env:TRACEGRAPH_ALLOWED_ROOT = "C:\Users\yourname\Projects"
+  ```
+  ```bash
+  export TRACEGRAPH_ALLOWED_ROOT="/home/yourname/projects"
+  ```
+- `DATABASE_URL`: Defaults to local SQLite (`sqlite:///./nexus.db`); switch to PostgreSQL with `postgresql+psycopg://user:password@localhost:5432/tracegraph`.
+- `TRACEGRAPH_LOG_LEVEL`: Logging verbosity (`INFO` default).
 
-In a second PowerShell terminal:
+### Frontend (Vite Dev Server)
 
-```powershell
-# Navigate to the frontend directory
+In a second terminal:
+```bash
 cd frontend
-
-# Install dependencies
 npm install
-
-# Start the development server
 npm run dev
 ```
+Open `http://localhost:5173`. Vite proxies `/api/*` requests to `http://127.0.0.1:8000` (overrideable via `TRACEGRAPH_API_TARGET`).
 
-Open `http://localhost:5173` in your browser. During development, Vite automatically proxies `/api` requests to `http://127.0.0.1:8000`.
-
----
-
-## Configuration & Persistence
-
-Tracegraph uses **SQLAlchemy 2.0** for persistence.
-
-### Database Settings
-By default, Tracegraph creates and uses a local SQLite database (`nexus.db`) in the repository root for zero-config local development. To use PostgreSQL instead, configure the `DATABASE_URL` environment variable:
-
-```powershell
-# PowerShell syntax
-$env:DATABASE_URL = "postgresql+psycopg://user:password@localhost:5432/tracegraph"
-```
-
-### Automatic Schema Migrations
-Tracegraph includes a built-in, lightweight schema migration runner (`app.db.migrations`). When FastAPI starts, `init_db()` inspects existing tables and applies non-destructive incremental updates (such as adding the `commit_hash` column to existing analysis tables) while strictly preserving pre-existing analysis records, entities, and relationships.
-
----
-
-## CLI Usage
-
-For quick terminal-based analysis without launching the web server:
-
-```powershell
-# Analyze an example project
-python -m app.cli examples/sample_project
-
-# Analyze a realistic multi-package project
-python -m app.cli examples/realistic_project
-```
-
-The CLI outputs discovered packages, discovered Python files, syntax parse errors (if any), code entities, individual resolved relationships, a graph node/edge summary, and an example impact analysis report.
-
----
-
-## REST API Reference
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/health` | API health check status |
-| `POST` | `/analyze` | Scan and analyze a repository on the local filesystem |
-| `GET` | `/analysis/{id}` | Retrieve analysis summary, status, and parse errors |
-| `GET` | `/analysis/{id}/entities` | List all discovered entities (files, classes, functions) |
-| `GET` | `/analysis/{id}/relationships` | List all resolved dependency edges |
-| `GET` | `/analysis/{id}/impact?entity_id=...` | Calculate direct and transitive blast radius for an entity |
-| `POST` | `/analysis/{id}/git-impact` | Diff working tree or Git refs against the analysis baseline |
-
-### Example cURL Commands (Bash / Command Line)
+### CLI & REST API
 
 ```bash
-# 1. Run analysis on a repository
-curl -X POST http://localhost:8000/analyze \
-  -H "Content-Type: application/json" \
-  -d '{"repository_path": "examples/sample_project"}'
-
-# 2. Query impact for a specific function
-curl "http://localhost:8000/analysis/<ANALYSIS_ID>/impact?entity_id=function:examples/sample_project/payment.py:process_payment:3"
-
-# 3. Compare working tree changes against the saved baseline
-curl -X POST http://localhost:8000/analysis/<ANALYSIS_ID>/git-impact \
-  -H "Content-Type: application/json" \
-  -d '{}'
+python -m app.cli examples/sample_project
 ```
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/health` | Health check (`{"status": "ok"}`) |
+| `POST` | `/analyze` | Validate path, scan repository, persist entities/relationships, capture clean Git baseline |
+| `GET` | `/analysis/{id}` | Retrieve analysis summary (`COUNT(*)` totals, packages, `parse_errors`, `commit_hash`) |
+| `GET` | `/analysis/{id}/entities` | List all extracted entities |
+| `GET` | `/analysis/{id}/relationships` | List all extracted relationships |
+| `GET` | `/analysis/{id}/impact?entity_id=...` | Compute direct & indirect dependencies and dependents |
+| `POST` | `/analysis/{id}/git-impact` | Diff working tree or validated Git refs against baseline |
 
 ---
 
-## Testing & Production Builds
+## Running Automated Tests
 
-### Running Python Tests
-The test suite validates parser extraction, import resolution, graph traversal, cycle handling, database migrations, and Git-impact analysis. Run pytest from the repository root:
-
-```powershell
-# From the repository root
-.\.venv\Scripts\python.exe -m pytest
+### Backend (`pytest`)
+```bash
+python -m pytest -v
 ```
+Runs 111 unit, integration, AST resolution, graph cycle, migration, Git diff, and security boundary tests.
 
-### Building the Frontend
-To build the production bundle with TypeScript type-checking and Vite bundling, run the build command inside the `frontend/` directory:
-
-```powershell
-# Inside frontend/
+### Frontend Unit Tests & Production Build
+```bash
 cd frontend
+npm test
 npm run build
 ```
+Runs TypeScript-compiled unit tests (`node --test`) and `tsc -b && vite build` (output to `frontend/dist/`).
 
-The compiled assets are output to `frontend/dist/`.
+### End-to-End Browser Tests (Playwright Chromium)
+Playwright launches an isolated FastAPI server (`127.0.0.1:8100` backed by a temporary SQLite DB) and Vite server (`127.0.0.1:4173`) against temporary Git fixtures:
+```bash
+cd frontend
+npx playwright install chromium   # first-time setup
+npm run test:e2e
+npm run test:e2e:headed           # visible browser debugging
+npx playwright show-report        # open HTML report
+```
+
+### Continuous Integration
+On every push and pull request targeting `main`, [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `backend` (Python 3.11 + `pytest`), `frontend` (Node 20 + `npm ci`, `npm test`, `npm run build`), and `e2e` (Chromium Playwright tests with Playwright HTML/failure artifact uploads).
 
 ---
 
-## Technical Scope & Limitations
+## Real-World Repository Validation
 
-Tracegraph is designed around deterministic static analysis. It provides structural awareness of potential impact, not a formal proof that runtime behavior will fail.
+Benchmarked inside the Docker backend against shallow clones of three `src/`-layout Python repositories (`psf/requests`, `pallets/flask`, and `pallets/click` — 211 Python files, 4,747 entities, and 6,455 relationships total, 0 parse errors):
 
-### What Tracegraph Resolves
-- Local module and package imports with absolute repository mappings
-- Simple import aliases (`import payment as p`, `from module import func as f`)
-- Function calls within the same module or imported from local modules
-- Method invocations via `self.method()`, class constructors, and direct instance calls
-- Cycles in call graphs and import graphs without recursion errors
+- **Relative & `src/`-layout imports:** All 444 relative `ImportFrom` statements (`requests`: 89, `flask`: 176, `click`: 179) resolved accurately.
+- **Manual precision sample:** 20 / 20 sampled `CALLS` edges verified accurate against source code (0 false positives in the sample).
+- **Median Docker runtimes (3 runs):** `analyze_repository()` completed in `2.28s` (`requests`), `4.20s` (`flask`), and `4.73s` (`click`); full `POST /analyze` completed in `4.34s`, `6.03s`, and `5.26s`.
 
-### Intentional Constraints
-- **Static Resolution Only:** Tracegraph never executes runtime code. Dynamic imports (`__import__`, `importlib`), reflection (`getattr`, `setattr`), and runtime monkey-patching are not tracked.
-- **Ambiguous Method Calls:** Untyped receiver objects with multiple candidates across classes are omitted rather than guessed.
-- **Language Scope:** Focused specifically on Python (`.py`) source trees. C-extensions, Cython, and type stub files (`.pyi`) are not currently analyzed.
-- **External Dependencies:** Standard library and third-party vendor packages (`site-packages`) are excluded from local graph construction.
+Full methodology, commit SHAs, and findings are documented in [docs/real_repository_validation.md](docs/real_repository_validation.md).
+
+---
+
+## Known Limitations
+
+- **Static-only Python scope**: Does not execute target code; dynamic imports (`importlib`, `__import__`), `getattr`/`setattr`, callbacks, `*` imports from unresolved modules, and C extensions / `.pyi` type stubs are outside scope. Ambiguous calls on untyped receivers are omitted rather than guessed.
+- **File-level Git impact granularity**: Git diffs map changed lines/hunks at file level (`MODIFIED`, `DELETED`, `RENAMED` via `old_path`), meaning all entities in a changed file contribute to potentially affected dependents.
+- **Standard `src/` layout detection only**: Automatically detects conventional top-level `src/` roots (without `src/__init__.py`); custom multi-root or `lib/` `PYTHONPATH` setups are not inferred.
+- **Single-user deployment scope**: No built-in user authentication, API rate limiting, repository size quotas, or Nginx `Content-Security-Policy` header; deploy behind a reverse proxy with authentication if exposing outside localhost.
+
+---
+
+## Future Improvements
+
+- Line/hunk-level AST range mapping for Git diffs so untouched functions inside modified files do not widen blast radius unnecessarily.
+- Configurable custom source roots beyond top-level `src/`.
+- Inheritance (`MRO`) edge extraction (`INHERITS`) and richer class-attribute type inference across methods.
+- Incremental re-analysis caching unchanged `.py` files between commits.
+- Exportable architecture/impact reports (JSON / GraphML / Markdown summaries).

@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from app.models.unresolved import UnresolvedCall
 from app.analysis.builder import extract_repository_entities_and_relationships
 from app.parser.core import parse_python_file
 from app.scanner.repository import find_python_files, find_python_packages
+
+logger = logging.getLogger("tracegraph.analysis")
 
 
 @dataclass
@@ -55,7 +58,12 @@ def analyze_repository(repository_path: str) -> AnalysisResult:
         try:
             tree = parse_python_file(Path(file_path))
         except SyntaxError as error:
+            logger.warning("SyntaxError parsing %s: %s", relative, error)
             parse_errors.append((relative, str(error)))
+            continue
+        except (UnicodeDecodeError, OSError) as error:
+            logger.warning("Failed to read/parse %s (%s): %s", relative, type(error).__name__, error)
+            parse_errors.append((relative, f"{type(error).__name__}: {error}"))
             continue
         parsed_files.append((relative, tree))
 

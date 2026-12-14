@@ -59,8 +59,14 @@ def get_analysis(session: Session, analysis_id: str) -> AnalysisRecord | None:
 def get_entities(session: Session, analysis_id: str) -> list[EntityRecord]:
     return session.query(EntityRecord).filter(EntityRecord.analysis_id == analysis_id).all()
 
+def count_entities(session: Session, analysis_id: str) -> int:
+    return session.query(EntityRecord).filter(EntityRecord.analysis_id == analysis_id).count()
+
 def get_relationships(session: Session, analysis_id: str) -> list[RelationshipRecord]:
     return session.query(RelationshipRecord).filter(RelationshipRecord.analysis_id == analysis_id).all()
+
+def count_relationships(session: Session, analysis_id: str) -> int:
+    return session.query(RelationshipRecord).filter(RelationshipRecord.analysis_id == analysis_id).count()
 
 def get_unresolved_calls(session: Session, analysis_id: str) -> list[UnresolvedCallRecord]:
     return session.query(UnresolvedCallRecord).filter(UnresolvedCallRecord.analysis_id == analysis_id).all()
